@@ -211,6 +211,19 @@ export default function AdminModule({ module }) {
                 <option value="Inactive">Inactive</option>
               </select>
             </div>
+            <div className="col-md-3">
+              <label className="form-label small fw-semibold">Login Role</label>
+              <select
+                value={form.role || (isCustomers ? "customer" : "user")}
+                onChange={(e) => setForm({ ...form, role: e.target.value })}
+                className="form-select"
+              >
+                <option value="user">Staff / User</option>
+                <option value="customer">Customer</option>
+                <option value="admin">Admin</option>
+              </select>
+              <div className="form-text">Changing this changes the dashboard opened after login.</div>
+            </div>
           </div>
 
           <div className="d-flex gap-2 mt-4">
@@ -230,6 +243,7 @@ export default function AdminModule({ module }) {
                 <th>Name</th>
                 <th>Email</th>
                 <th>Mobile Number</th>
+                <th>Role</th>
                 <th>Status</th>
                 <th>Actions</th>
               </tr>
@@ -247,6 +261,7 @@ export default function AdminModule({ module }) {
                   </td>
                   <td className="small">{row.email}</td>
                   <td className="small">{row.phone || "-"}</td>
+                  <td><span className="badge text-bg-light border text-dark">{row.role}</span></td>
                   <td>
                     <span className={`badge ${row.status === "Inactive" ? "text-bg-secondary" : "text-bg-success"}`}>
                       {row.status || "Active"}
@@ -272,7 +287,7 @@ export default function AdminModule({ module }) {
               ))}
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan="5" className="text-center text-secondary p-5">
+                  <td colSpan="6" className="text-center text-secondary p-5">
                     No records found
                   </td>
                 </tr>

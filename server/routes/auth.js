@@ -9,10 +9,14 @@ const makeToken = (user) =>
 
 const sanitizeUser = (user) => ({
   id: user._id,
+  _id: user._id,
   name: user.name,
   email: user.email,
   phone: user.phone || '',
   address: user.address || '',
+  staffId: user.staffId || '',
+  dailyRate: user.dailyRate,
+  shiftHours: user.shiftHours,
   role: user.role,
   status: user.status || 'Active',
   createdAt: user.createdAt,
