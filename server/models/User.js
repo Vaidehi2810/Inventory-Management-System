@@ -11,6 +11,10 @@ const userSchema = new mongoose.Schema({
   staffId: { type: String, unique: true, sparse: true, trim: true },
   dailyRate: { type: Number, default: 800, min: 0 },
   shiftHours: { type: Number, default: 9, min: 1 },
+  salaryType: { type: String, enum: ['Monthly', 'Daily'], default: 'Daily' },
+  monthlySalary: { type: Number, default: 0, min: 0 },
+  workingDays: { type: Number, default: 26, min: 1 },
+  overtimeRate: { type: Number, default: 0, min: 0 },
 }, { timestamps: true });
 
 module.exports = mongoose.model('User', userSchema);

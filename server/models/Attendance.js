@@ -21,6 +21,15 @@ const attendanceSchema = new mongoose.Schema({
   leaveReviewedAt: { type: Date },
   approved: { type: Boolean, default: false },
   approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  correctionRequest: {
+    status: { type: String, enum: ['None', 'Pending', 'Approved', 'Rejected'], default: 'None' },
+    punchIn: { type: Date },
+    punchOut: { type: Date },
+    reason: { type: String, trim: true, default: '' },
+    requestedAt: { type: Date },
+    reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    reviewedAt: { type: Date },
+  },
   note: { type: String, trim: true, default: '' },
 }, { timestamps: true });
 

@@ -1,6 +1,7 @@
 const router = require('express').Router();
 const Attendance = require('../models/Attendance');
 const User = require('../models/User');
+const Payroll = require('../models/Payroll');
 const { protect, allowRoles } = require('../middleware/auth');
 
 router.use(protect);
@@ -61,6 +62,17 @@ router.get('/mine', allowRoles('user', 'admin'), async (req, res) => {
     todayRecord,
     shiftHours: req.user.shiftHours || 9,
     dailyRate: req.user.dailyRate || 800,
+    salaryType: req.user.salaryType || 'Daily',
+    monthlySalary: req.user.monthlySalary || 0,
+    workingDays: req.user.workingDays || 26,
+    overtimeRate: req.user.overtimeRate || 0,
+    profile: {
+      name: req.user.name,
+      email: req.user.email,
+      phone: req.user.phone,
+      address: req.user.address,
+      staffId: req.user.staffId,
+    },
     records,
   });
 });
@@ -168,6 +180,60 @@ router.post('/leave-request', allowRoles('user'), async (req, res) => {
       { new: true, upsert: true, setDefaultsOnInsert: true },
     );
     res.status(201).json(record);
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+router.post('/correction-request', allowRoles('user'), async (req, res) => {
+  try {
+    const date = String(req.body.date || '').trim();
+    const record = await Attendance.findOne({ staff: req.user._id, date });
+    if (!record) return res.status(404).json({ message: 'Attendance record not found.' });
+    if (record.correctionRequest?.status === 'Pending') {
+      return res.status(400).json({ message: 'A correction request is already pending.' });
+    }
+    record.correctionRequest = {
+      status: 'Pending',
+      punchIn: req.body.punchIn ? new Date(req.body.punchIn) : record.punchIn,
+      punchOut: req.body.punchOut ? new Date(req.body.punchOut) : record.punchOut,
+      reason: String(req.body.reason || '').trim(),
+      requestedAt: new Date(),
+    };
+    await record.save();
+    res.status(201).json(record);
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+router.patch('/correction/:id/status', allowRoles('admin'), async (req, res) => {
+  try {
+    const status = req.body.status;
+    if (!['Approved', 'Rejected'].includes(status)) return res.status(400).json({ message: 'Invalid correction status.' });
+    const record = await Attendance.findById(req.params.id);
+    if (!record || record.correctionRequest?.status !== 'Pending') {
+      return res.status(404).json({ message: 'Pending correction request not found.' });
+    }
+    if (status === 'Approved') {
+      record.punchIn = record.correctionRequest.punchIn;
+      record.punchOut = record.correctionRequest.punchOut;
+      const metrics = computeAttendanceMetrics({
+        punchIn: record.punchIn,
+        punchOut: record.punchOut,
+        shiftHours: record.shiftHours,
+        dailyRate: record.dailyRate,
+      });
+      record.workedHours = metrics.workedHours;
+      record.payStatus = metrics.payStatus;
+      record.payMultiplier = metrics.payMultiplier;
+      record.payableAmount = metrics.payableAmount;
+    }
+    record.correctionRequest.status = status;
+    record.correctionRequest.reviewedBy = req.user._id;
+    record.correctionRequest.reviewedAt = new Date();
+    await record.save();
+    res.json(await Attendance.findById(record._id).populate('staff', 'name email staffId dailyRate monthlySalary salaryType shiftHours'));
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -382,11 +448,101 @@ router.patch('/staff/:userId/rate', allowRoles('admin'), async (req, res) => {
     }
     const updated = await User.findByIdAndUpdate(
       req.params.userId,
-      { dailyRate, shiftHours },
+      {
+        dailyRate,
+        shiftHours,
+        salaryType: req.body.salaryType === 'Monthly' ? 'Monthly' : 'Daily',
+        monthlySalary: Number(req.body.monthlySalary || 0),
+        workingDays: Number(req.body.workingDays || 26),
+        overtimeRate: Number(req.body.overtimeRate || 0),
+      },
       { new: true },
     ).select('-password');
     if (!updated) return res.status(404).json({ message: 'Staff member not found' });
     res.json(updated);
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+router.get('/payroll/mine', allowRoles('user', 'admin'), async (req, res) => {
+  const records = await Payroll.find({ staff: req.user._id }).sort('-month');
+  res.json(records);
+});
+
+router.get('/payroll/:month', allowRoles('admin'), async (req, res) => {
+  const records = await Payroll.find({ month: req.params.month }).populate('staff', 'name email staffId');
+  res.json(records);
+});
+
+router.post('/payroll/:month/process', allowRoles('admin'), async (req, res) => {
+  try {
+    const month = req.params.month;
+    if (!/^\d{4}-\d{2}$/.test(month)) return res.status(400).json({ message: 'Invalid month.' });
+    const [records, staff] = await Promise.all([
+      Attendance.find({ date: { $regex: `^${month}` } }),
+      User.find({ role: 'user' }),
+    ]);
+    const results = [];
+    for (const person of staff) {
+      const rows = records.filter((row) => String(row.staff) === String(person._id));
+      const fullDays = rows.filter((row) => row.payStatus === 'Full Day').length;
+      const halfDays = rows.filter((row) => row.payStatus === 'Half Day').length;
+      const paidLeaves = rows.filter((row) => row.payStatus === 'Paid Leave').length;
+      const unpaidLeaves = rows.filter((row) => row.payStatus === 'Leave').length;
+      const presentDays = fullDays + halfDays * 0.5;
+      const overtimeHours = rows.reduce((sum, row) => sum + Math.max(0, Number(row.workedHours || 0) - Number(row.shiftHours || person.shiftHours || 9)), 0);
+      const workingDays = Number(person.workingDays || 26);
+      const basicSalary = person.salaryType === 'Monthly'
+        ? Number(person.monthlySalary || 0)
+        : Number(person.dailyRate || 0) * workingDays;
+      const dailySalary = basicSalary / workingDays;
+      const deductions = person.salaryType === 'Monthly'
+        ? dailySalary * unpaidLeaves
+        : Number(person.dailyRate || 0) * Math.max(0, workingDays - presentDays - paidLeaves);
+      const overtimePay = overtimeHours * Number(person.overtimeRate || 0);
+      const netPay = Math.max(0, basicSalary - deductions + overtimePay);
+      const payroll = await Payroll.findOneAndUpdate(
+        { staff: person._id, month },
+        {
+          staff: person._id,
+          month,
+          workingDays,
+          presentDays,
+          paidLeaveDays: paidLeaves,
+          unpaidLeaveDays: unpaidLeaves,
+          overtimeHours,
+          basicSalary,
+          deductions,
+          overtimePay,
+          netPay,
+          status: 'Pending Payment',
+        },
+        { new: true, upsert: true, setDefaultsOnInsert: true },
+      );
+      results.push(payroll);
+    }
+    res.json(results);
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+router.patch('/payroll/:month/:staffId/payment', allowRoles('admin'), async (req, res) => {
+  try {
+    const payment = {
+      date: req.body.date ? new Date(req.body.date) : new Date(),
+      amount: Number(req.body.amount || 0),
+      mode: String(req.body.mode || ''),
+      reference: String(req.body.reference || ''),
+    };
+    const payroll = await Payroll.findOneAndUpdate(
+      { month: req.params.month, staff: req.params.staffId },
+      { payment, status: 'Paid' },
+      { new: true },
+    );
+    if (!payroll) return res.status(404).json({ message: 'Payroll record not found.' });
+    res.json(payroll);
   } catch (error) {
     res.status(500).json({ message: error.message });
   }

@@ -59,6 +59,8 @@ export default function StaffDashboard() {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [attendance, setAttendance] = useState(null);
+  const [employeePayroll, setEmployeePayroll] = useState([]);
+  const [attendanceSection, setAttendanceSection] = useState("My Profile");
   const [clockNow, setClockNow] = useState(() => new Date());
   const [leaveRequest, setLeaveRequest] = useState({ date: "", leaveType: "Unpaid", note: "" });
 
@@ -69,8 +71,12 @@ export default function StaffDashboard() {
 
   const loadAttendance = async () => {
     try {
-      const { data } = await api.get("/attendance/mine");
-      setAttendance(data);
+      const [attendanceRes, payrollRes] = await Promise.all([
+        api.get("/attendance/mine"),
+        api.get("/attendance/payroll/mine"),
+      ]);
+      setAttendance(attendanceRes.data);
+      setEmployeePayroll(payrollRes.data || []);
     } catch (err) {
       setError(err.response?.data?.message || "Unable to load attendance");
     }
@@ -110,6 +116,43 @@ export default function StaffDashboard() {
     } catch (err) {
       setError(err.response?.data?.message || "Unable to submit leave request");
     }
+  };
+
+  const submitCorrection = async (record) => {
+    const punchIn = window.prompt("Correct punch-in (YYYY-MM-DDTHH:mm)", record.punchIn ? new Date(record.punchIn).toISOString().slice(0, 16) : "");
+    if (punchIn === null) return;
+    const punchOut = window.prompt("Correct punch-out (YYYY-MM-DDTHH:mm)", record.punchOut ? new Date(record.punchOut).toISOString().slice(0, 16) : "");
+    if (punchOut === null) return;
+    const reason = window.prompt("Reason for correction", "") || "";
+    setError("");
+    setNotice("");
+    try {
+      await api.post("/attendance/correction-request", { date: record.date, punchIn, punchOut, reason });
+      setNotice("Attendance correction submitted for admin approval.");
+      await loadAttendance();
+    } catch (err) {
+      setError(err.response?.data?.message || "Unable to submit correction request");
+    }
+  };
+
+  const downloadPayslip = (payroll) => {
+    const profile = attendance?.profile || user;
+    const content = [
+      "Employee Payslip",
+      `Month: ${payroll.month}`,
+      `Employee: ${profile?.name || "-"}`,
+      `Employee ID: ${profile?.staffId || "-"}`,
+      `Basic salary: ₹${Number(payroll.basicSalary || 0).toFixed(2)}`,
+      `Deductions: ₹${Number(payroll.deductions || 0).toFixed(2)}`,
+      `Overtime pay: ₹${Number(payroll.overtimePay || 0).toFixed(2)}`,
+      `Net payable: ₹${Number(payroll.netPay || 0).toFixed(2)}`,
+    ].join("\n");
+    const url = URL.createObjectURL(new Blob([content], { type: "text/plain" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `payslip-${payroll.month}.txt`;
+    link.click();
+    URL.revokeObjectURL(url);
   };
 
   const liveWorkedHours = (() => {
@@ -456,86 +499,101 @@ export default function StaffDashboard() {
           {active === "Attendance" && (
             <div className="space-y-4">
               <div>
-                <h2 className="h3 fw-bold text-slate-900 mb-1">My Attendance</h2>
-                <p className="text-secondary mb-0">Use your staff ID/account card to record punch-in and punch-out.</p>
+                <h2 className="h3 fw-bold text-slate-900 mb-1">My Attendance &amp; Payroll</h2>
+                <p className="text-secondary mb-0">Employee profile, attendance, leave and payroll services.</p>
               </div>
-              <div className="card admin-panel border-0 shadow-sm bg-white">
-                <div className="card-body p-4 d-flex flex-wrap align-items-center justify-content-between gap-3">
-                  <div>
-                    <div className="small text-secondary">Today</div>
-                    <div className="h5 fw-bold mb-1">{attendance?.today || "-"}</div>
-                    <div className="small text-secondary">
-                      Punch in: {attendance?.todayRecord?.punchIn ? new Date(attendance.todayRecord.punchIn).toLocaleTimeString("en-IN") : "-"}
-                      {" · "}Punch out: {attendance?.todayRecord?.punchOut ? new Date(attendance.todayRecord.punchOut).toLocaleTimeString("en-IN") : "-"}
+              <ul className="nav nav-pills flex-wrap gap-2">
+                {["My Profile", "My Attendance", "Punch In/Out", "My Leave", "My Salary", "My Payslips"].map((section) => (
+                  <li className="nav-item" key={section}>
+                    <button className={`nav-link ${attendanceSection === section ? "active" : ""}`} onClick={() => setAttendanceSection(section)}>{section}</button>
+                  </li>
+                ))}
+              </ul>
+
+              {attendanceSection === "My Profile" && (
+                <div className="card border-0 shadow-sm bg-white p-4">
+                  <h5 className="fw-bold mb-3">Personal information</h5>
+                  <div className="row g-3">
+                    {[["Name", attendance?.profile?.name || user?.name], ["Employee ID", attendance?.profile?.staffId || "-"], ["Email", attendance?.profile?.email || user?.email], ["Phone", attendance?.profile?.phone || "-"], ["Address", attendance?.profile?.address || "-"]].map(([label, value]) => (
+                      <div className="col-md-4" key={label}><div className="border rounded p-3 h-100"><div className="small text-secondary">{label}</div><div className="fw-semibold">{value || "-"}</div></div></div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {attendanceSection === "My Attendance" && (
+                <div className="card admin-panel border-0 shadow-sm bg-white">
+                  <div className="table-responsive">
+                    <table className="table align-middle mb-0">
+                      <thead className="table-light"><tr><th>Date</th><th>Punch in</th><th>Punch out</th><th>Hours</th><th>Status</th><th>Leave</th><th>Correction</th></tr></thead>
+                      <tbody>
+                        {(attendance?.records || []).map((record) => (
+                          <tr key={record._id}>
+                            <td>{record.date}</td><td>{record.punchIn ? new Date(record.punchIn).toLocaleTimeString("en-IN") : "-"}</td><td>{record.punchOut ? new Date(record.punchOut).toLocaleTimeString("en-IN") : "-"}</td>
+                            <td>{formatWorkedTime(record.workedHours)}</td><td>{record.payStatus}</td><td>{record.leaveStatus && record.leaveStatus !== "None" ? `${record.leaveType || ""} · ${record.leaveStatus}` : "-"}</td>
+                            <td>{record.correctionRequest?.status === "Pending" ? <span className="badge text-bg-warning">Pending</span> : <button className="btn btn-sm btn-outline-secondary" onClick={() => submitCorrection(record)}>Request correction</button>}</td>
+                          </tr>
+                        ))}
+                        {!attendance?.records?.length && <tr><td colSpan="7" className="text-center text-secondary p-4">No attendance records.</td></tr>}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {attendanceSection === "Punch In/Out" && (
+                <div className="card admin-panel border-0 shadow-sm bg-white">
+                  <div className="card-body p-4 d-flex flex-wrap align-items-center justify-content-between gap-3">
+                    <div><div className="small text-secondary">Today · {attendance?.today || "-"}</div><div className="h5 fw-bold mt-1 mb-1">{formatWorkedTime(liveWorkedHours)} worked</div><div className="small text-secondary">In: {attendance?.todayRecord?.punchIn ? new Date(attendance.todayRecord.punchIn).toLocaleTimeString("en-IN") : "-"} · Out: {attendance?.todayRecord?.punchOut ? new Date(attendance.todayRecord.punchOut).toLocaleTimeString("en-IN") : "-"}</div></div>
+                    <div className="d-flex gap-2"><button className="btn btn-primary" onClick={() => punch("punch-in")} disabled={Boolean(attendance?.todayRecord?.punchIn)}>Punch In</button><button className="btn btn-outline-primary" onClick={() => punch("punch-out")} disabled={!attendance?.todayRecord?.punchIn || Boolean(attendance?.todayRecord?.punchOut)}>Punch Out</button></div>
+                  </div>
+                </div>
+              )}
+
+              {attendanceSection === "My Leave" && (
+                <div className="space-y-4">
+                  <form className="card border-0 shadow-sm bg-white p-4" onSubmit={submitLeave}>
+                    <h5 className="fw-bold mb-3">Apply for leave</h5>
+                    <div className="row g-3 align-items-end">
+                      <div className="col-md-3"><label className="form-label">Date</label><input required type="date" className="form-control" value={leaveRequest.date} onChange={(event) => setLeaveRequest({ ...leaveRequest, date: event.target.value })} /></div>
+                      <div className="col-md-3"><label className="form-label">Leave type</label><select className="form-select" value={leaveRequest.leaveType} onChange={(event) => setLeaveRequest({ ...leaveRequest, leaveType: event.target.value })}><option value="Unpaid">Unpaid leave</option><option value="Paid">Paid leave</option></select></div>
+                      <div className="col-md-4"><label className="form-label">Reason</label><input className="form-control" value={leaveRequest.note} onChange={(event) => setLeaveRequest({ ...leaveRequest, note: event.target.value })} /></div>
+                      <div className="col-md-2"><button className="btn btn-primary w-100">Submit</button></div>
                     </div>
-                    <div className="mt-2 fw-bold text-primary">{formatWorkedTime(liveWorkedHours)} worked</div>
-                  </div>
-                  <div className="d-flex gap-2">
-                    <button className="btn btn-primary" onClick={() => punch("punch-in")} disabled={Boolean(attendance?.todayRecord?.punchIn)}>
-                      <Clock className="w-4 h-4 me-2" />Punch in
-                    </button>
-                    <button className="btn btn-outline-primary" onClick={() => punch("punch-out")} disabled={!attendance?.todayRecord?.punchIn || Boolean(attendance?.todayRecord?.punchOut)}>
-                      <Clock className="w-4 h-4 me-2" />Punch out
-                    </button>
+                  </form>
+                  <div className="card border-0 shadow-sm bg-white p-3">
+                    <h5 className="fw-bold">Leave history</h5>
+                    {(attendance?.records || []).filter((record) => record.leaveStatus && record.leaveStatus !== "None").map((record) => <div className="border-bottom py-2" key={record._id}>{record.date} · {record.leaveType} · {record.leaveStatus}</div>)}
                   </div>
                 </div>
-              </div>
-              <form className="card border-0 shadow-sm bg-white p-4" onSubmit={submitLeave}>
-                <h5 className="fw-bold mb-3">Request leave</h5>
-                <div className="row g-3 align-items-end">
-                  <div className="col-md-3"><label className="form-label">Date</label><input required type="date" className="form-control" value={leaveRequest.date} onChange={(event) => setLeaveRequest({ ...leaveRequest, date: event.target.value })} /></div>
-                  <div className="col-md-3">
-                    <label className="form-label">Leave type</label>
-                    <select className="form-select" value={leaveRequest.leaveType} onChange={(event) => setLeaveRequest({ ...leaveRequest, leaveType: event.target.value })}>
-                      <option value="Unpaid">Unpaid leave</option><option value="Paid">Paid leave</option>
-                    </select>
+              )}
+
+              {attendanceSection === "My Salary" && (
+                <div className="card border-0 shadow-sm bg-white p-4">
+                  <h5 className="fw-bold mb-3">Monthly salary details</h5>
+                  <div className="row g-3">
+                    {[["Salary type", attendance?.salaryType || "Daily"], ["Monthly salary", `₹${Number(attendance?.monthlySalary || 0).toFixed(2)}`], ["Daily rate", `₹${Number(attendance?.dailyRate || 0).toFixed(2)}`], ["Working days", attendance?.workingDays || 26], ["Shift hours", `${attendance?.shiftHours || 9} hr`], ["Overtime rate", `₹${Number(attendance?.overtimeRate || 0).toFixed(2)} / hr`]].map(([label, value]) => (
+                      <div className="col-md-4" key={label}><div className="border rounded p-3 h-100"><div className="small text-secondary">{label}</div><div className="h6 fw-bold mb-0">{value}</div></div></div>
+                    ))}
                   </div>
-                  <div className="col-md-4"><label className="form-label">Reason</label><input className="form-control" value={leaveRequest.note} onChange={(event) => setLeaveRequest({ ...leaveRequest, note: event.target.value })} /></div>
-                  <div className="col-md-2"><button className="btn btn-primary w-100">Submit request</button></div>
                 </div>
-              </form>
-              <div className="row g-3">
-                {(() => {
-                  const currentMonth = (attendance?.today || "").slice(0, 7);
-                  const monthRecords = (attendance?.records || []).filter((record) => record.date?.startsWith(currentMonth));
-                  const paidUnits = monthRecords.reduce((sum, record) => {
-                    if (record.payStatus === "Full Day" || record.payStatus === "Paid Leave") return sum + 1;
-                    if (record.payStatus === "Half Day") return sum + 0.5;
-                    return sum;
-                  }, 0);
-                  const dailyRate = Number(attendance?.dailyRate || 800);
-                  const monthlyBase = dailyRate * 26;
-                  const generatedPay = (monthlyBase / 26) * paidUnits;
-                  return (
-                    <>
-                      <div className="col-md-4"><div className="card border-0 shadow-sm h-100 p-3"><div className="small text-secondary">26-day base salary</div><div className="h5 fw-bold mb-0">₹{monthlyBase.toFixed(2)}</div></div></div>
-                      <div className="col-md-4"><div className="card border-0 shadow-sm h-100 p-3"><div className="small text-secondary">Paid units this month</div><div className="h5 fw-bold mb-0">{paidUnits}</div></div></div>
-                      <div className="col-md-4"><div className="card border-0 shadow-sm h-100 p-3"><div className="small text-secondary">Generated pay</div><div className="h5 fw-bold mb-0">₹{generatedPay.toFixed(2)}</div></div></div>
-                    </>
-                  );
-                })()}
-              </div>
-              <div className="card admin-panel border-0 shadow-sm bg-white">
-                <div className="table-responsive">
-                  <table className="table align-middle mb-0">
-                    <thead className="table-light"><tr><th>Date</th><th>Punch in</th><th>Punch out</th><th>Hours</th><th>Leave</th><th>Pay status</th><th>Payable</th></tr></thead>
-                    <tbody>
-                      {(attendance?.records || []).map((record) => (
-                        <tr key={record._id}>
-                          <td>{record.date}</td>
-                          <td>{record.punchIn ? new Date(record.punchIn).toLocaleTimeString("en-IN") : "-"}</td>
-                          <td>{record.punchOut ? new Date(record.punchOut).toLocaleTimeString("en-IN") : "-"}</td>
-                          <td>{formatWorkedTime(record.workedHours)}</td>
-                          <td>{record.leaveStatus && record.leaveStatus !== "None" ? `${record.leaveType || ""} · ${record.leaveStatus}` : "-"}</td>
-                          <td>{record.payStatus}</td>
-                          <td>₹{record.payableAmount || 0}</td>
-                        </tr>
-                      ))}
-                      {!attendance?.records?.length && <tr><td colSpan="7" className="text-center text-secondary p-4">No attendance records.</td></tr>}
-                    </tbody>
-                  </table>
+              )}
+
+              {attendanceSection === "My Payslips" && (
+                <div className="card border-0 shadow-sm bg-white">
+                  <div className="table-responsive">
+                    <table className="table align-middle mb-0">
+                      <thead className="table-light"><tr><th>Month</th><th>Basic</th><th>Deductions</th><th>Overtime</th><th>Net payable</th><th>Status</th><th></th></tr></thead>
+                      <tbody>
+                        {employeePayroll.map((payroll) => (
+                          <tr key={payroll._id}><td>{payroll.month}</td><td>₹{Number(payroll.basicSalary || 0).toFixed(2)}</td><td>₹{Number(payroll.deductions || 0).toFixed(2)}</td><td>₹{Number(payroll.overtimePay || 0).toFixed(2)}</td><td className="fw-bold">₹{Number(payroll.netPay || 0).toFixed(2)}</td><td>{payroll.status}</td><td><button className="btn btn-sm btn-outline-primary" onClick={() => downloadPayslip(payroll)}>Download</button></td></tr>
+                        ))}
+                        {!employeePayroll.length && <tr><td colSpan="7" className="text-center text-secondary p-4">No payroll records available.</td></tr>}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           )}
 
